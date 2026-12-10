@@ -45,6 +45,7 @@ jobs:
 
   test-and-build:
     name: Test & Build
+    if: github.base_ref == 'master' || github.base_ref == 'Release' || startsWith(github.base_ref, 'Release-')
     runs-on: ubuntu-latest
 
     steps:
