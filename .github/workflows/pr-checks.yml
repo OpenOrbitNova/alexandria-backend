@@ -1,8 +1,13 @@
-name: PR Checks (Release & master)
+name: PR Checks
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches:
+      - Development
+      - 'Development-*'
+      - development
+      - 'development-*'
       - Release
       - 'Release-*'
       - master
