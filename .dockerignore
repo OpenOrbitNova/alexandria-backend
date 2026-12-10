@@ -1,0 +1,12 @@
+node_modules
+dist
+coverage
+data
+test_storage
+test_storage_data
+.git
+.github
+.env
+.env.local
+*.log
+.DS_Store
