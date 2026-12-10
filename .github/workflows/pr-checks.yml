@@ -1,9 +1,15 @@
-name: PR Checks (Release & master)
+name: PR Checks
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
     branches:
+      - Development
+      - 'Development-*'
+      - development
+      - 'development-*'
       - Release
+      - 'Release-*'
       - master
 
 concurrency:
@@ -11,8 +17,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  branch-policy:
+    name: Branch Flow Policy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Enforce source and target branch policy
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          echo "Checking PR branch flow: $HEAD_REF -> $BASE_REF"
+
+          if [ "$BASE_REF" = "master" ]; then
+            if [ "$HEAD_REF" != "Release" ]; then
+              echo "::error::Only 'Release' can be merged into 'master' (attempted from '$HEAD_REF')."
+              exit 1
+            fi
+          elif [[ "$BASE_REF" =~ ^Release(-.+)?$ ]]; then
+            if [[ ! "$HEAD_REF" =~ ^[Dd]evelopment(-.+)?$ ]]; then
+              echo "::error::Only 'Development' or 'Development-*' branches can be merged into '$BASE_REF' (attempted from '$HEAD_REF')."
+              exit 1
+            fi
+          fi
+
+          echo "Branch flow policy passed: $HEAD_REF -> $BASE_REF"
+
   test-and-build:
     name: Test & Build
+    if: github.base_ref == 'master' || github.base_ref == 'Release' || startsWith(github.base_ref, 'Release-')
     runs-on: ubuntu-latest
 
     steps:
