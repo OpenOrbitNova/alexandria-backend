@@ -1,0 +1,127 @@
+name: UAT CI/CD (Release -> GHCR -> Coolify)
+
+on:
+  push:
+    branches:
+      - Release
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: uat-alexandria-backend-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-and-build:
+    name: Test & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Cache MongoDB binary for tests
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: ${{ runner.os }}-mongodb-memory-server-7.0.24
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Pre-warm MongoDB test binary
+        run: node -e "const { MongoMemoryServer } = require('mongodb-memory-server'); MongoMemoryServer.create().then(s => s.stop());"
+
+      - name: Run tests
+        env:
+          NODE_ENV: test
+          STORAGE_PROVIDER: local
+          JWT_DASHBOARD_SECRET: ci_test_dashboard_secret_minimum_32_characters
+          JWT_STORAGE_SECRET: ci_test_storage_secret_minimum_32_characters
+          COOKIE_SECRET: ci_test_cookie_secret_minimum_32_characters
+          FRONTEND_URL: http://localhost:5173
+          API_BASE_URL: http://localhost:4000/v1
+        run: npm test
+
+      - name: Build TypeScript
+        run: npm run build
+
+  build-and-deploy-uat:
+    name: Build Image & Deploy to Coolify (UAT)
+    needs: test-and-build
+    if: github.ref == 'refs/heads/Release' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment: uat
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=uat
+            type=sha,prefix=uat-
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            ENV_FILE=alexandria-backend-uat.env
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Trigger Coolify Deployment
+        env:
+          COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_UAT_WEBHOOK_URL }}
+          COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
+        run: |
+          if [ -z "$COOLIFY_WEBHOOK_URL" ] || [ -z "$COOLIFY_API_TOKEN" ]; then
+            echo "::error::Missing COOLIFY_UAT_WEBHOOK_URL or COOLIFY_API_TOKEN repository secret."
+            exit 1
+          fi
+
+          http_status=$(curl --silent --show-error --output /tmp/coolify_response.txt --write-out "%{http_code}" \
+            --request POST \
+            --url "$COOLIFY_WEBHOOK_URL" \
+            --header "Authorization: Bearer $COOLIFY_API_TOKEN" \
+            --header "Content-Type: application/json")
+
+          cat /tmp/coolify_response.txt
+          echo ""
+
+          if [ "$http_status" -lt 200 ] || [ "$http_status" -ge 300 ]; then
+            echo "::error::Coolify deployment trigger failed with HTTP $http_status"
+            exit 1
+          fi

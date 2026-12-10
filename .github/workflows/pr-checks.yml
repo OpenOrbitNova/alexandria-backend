@@ -1,0 +1,52 @@
+name: PR Checks (Release & master)
+
+on:
+  pull_request:
+    branches:
+      - Release
+      - master
+
+concurrency:
+  group: pr-checks-alexandria-backend-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-build:
+    name: Test & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Cache MongoDB binary for tests
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/mongodb-binaries
+          key: ${{ runner.os }}-mongodb-memory-server-7.0.24
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Pre-warm MongoDB test binary
+        run: node -e "const { MongoMemoryServer } = require('mongodb-memory-server'); MongoMemoryServer.create().then(s => s.stop());"
+
+      - name: Run tests
+        env:
+          NODE_ENV: test
+          STORAGE_PROVIDER: local
+          JWT_DASHBOARD_SECRET: ci_test_dashboard_secret_minimum_32_characters
+          JWT_STORAGE_SECRET: ci_test_storage_secret_minimum_32_characters
+          COOKIE_SECRET: ci_test_cookie_secret_minimum_32_characters
+          FRONTEND_URL: http://localhost:5173
+          API_BASE_URL: http://localhost:4000/v1
+        run: npm test
+
+      - name: Build TypeScript
+        run: npm run build
