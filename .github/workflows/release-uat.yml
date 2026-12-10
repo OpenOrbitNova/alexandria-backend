@@ -102,7 +102,7 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Trigger Coolify Deployment
+      - name: Trigger Coolify Deployment & Wait for Healthy Container
         env:
           COOLIFY_WEBHOOK_URL: ${{ secrets.COOLIFY_UAT_WEBHOOK_URL }}
           COOLIFY_API_TOKEN: ${{ secrets.COOLIFY_API_TOKEN }}
@@ -125,3 +125,52 @@ jobs:
             echo "::error::Coolify deployment trigger failed with HTTP $http_status"
             exit 1
           fi
+
+          DEPLOYMENT_UUID=$(jq -r '.deployments[0].deployment_uuid // empty' /tmp/coolify_response.txt)
+          if [ -z "$DEPLOYMENT_UUID" ]; then
+            echo "::error::Could not extract deployment_uuid from Coolify response."
+            exit 1
+          fi
+
+          COOLIFY_API_BASE="${COOLIFY_WEBHOOK_URL%%/api/v1/*}/api/v1"
+          echo "Monitoring Coolify deployment: $DEPLOYMENT_UUID"
+
+          MAX_ATTEMPTS=120
+          for attempt in $(seq 1 $MAX_ATTEMPTS); do
+            sleep 5
+            poll_status=$(curl --silent --show-error --output /tmp/coolify_deploy_status.txt --write-out "%{http_code}" \
+              --request GET \
+              --url "$COOLIFY_API_BASE/deployments/$DEPLOYMENT_UUID" \
+              --header "Authorization: Bearer $COOLIFY_API_TOKEN" \
+              --header "Accept: application/json")
+
+            if [ "$poll_status" = "401" ] || [ "$poll_status" = "403" ]; then
+              cat /tmp/coolify_deploy_status.txt
+              echo ""
+              echo "::error::Coolify returned HTTP $poll_status when checking deployment status. Ensure COOLIFY_API_TOKEN has both 'deploy' and 'read' permissions."
+              exit 1
+            fi
+
+            if [ "$poll_status" -lt 200 ] || [ "$poll_status" -ge 300 ]; then
+              echo "Attempt $attempt/$MAX_ATTEMPTS: HTTP $poll_status checking deployment status, retrying..."
+              continue
+            fi
+
+            deploy_state=$(jq -r '.status // empty' /tmp/coolify_deploy_status.txt)
+            echo "Attempt $attempt/$MAX_ATTEMPTS: deployment status = '$deploy_state'"
+
+            case "$deploy_state" in
+              finished)
+                echo "Coolify deployment $DEPLOYMENT_UUID finished successfully and container is healthy."
+                exit 0
+                ;;
+              failed|cancelled|cancelled-by-user|timed_out|error)
+                echo "::error::Coolify deployment $DEPLOYMENT_UUID ended with status '$deploy_state'."
+                jq -r '.logs // empty' /tmp/coolify_deploy_status.txt | tail -n 50 || true
+                exit 1
+                ;;
+            esac
+          done
+
+          echo "::error::Timed out waiting for Coolify deployment $DEPLOYMENT_UUID after $((MAX_ATTEMPTS * 5))s."
+          exit 1
