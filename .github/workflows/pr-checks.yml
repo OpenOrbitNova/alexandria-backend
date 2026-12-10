@@ -17,69 +17,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  branch-policy:
-    name: Branch Flow Policy
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Enforce source and target branch policy
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          HEAD_REF: ${{ github.head_ref }}
-        run: |
-          echo "Checking PR branch flow: $HEAD_REF -> $BASE_REF"
-
-          if [ "$BASE_REF" = "master" ]; then
-            if [ "$HEAD_REF" != "Release" ]; then
-              echo "::error::Only 'Release' can be merged into 'master' (attempted from '$HEAD_REF')."
-              exit 1
-            fi
-          elif [[ "$BASE_REF" =~ ^Release(-.+)?$ ]]; then
-            if [[ ! "$HEAD_REF" =~ ^[Dd]evelopment(-.+)?$ ]]; then
-              echo "::error::Only 'Development' or 'Development-*' branches can be merged into '$BASE_REF' (attempted from '$HEAD_REF')."
-              exit 1
-            fi
-          fi
-
-          echo "Branch flow policy passed: $HEAD_REF -> $BASE_REF"
-
-  test-and-build:
-    name: Test & Build
-    if: github.base_ref == 'master' || github.base_ref == 'Release' || startsWith(github.base_ref, 'Release-')
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Cache MongoDB binary for tests
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/mongodb-binaries
-          key: ${{ runner.os }}-mongodb-memory-server-7.0.24
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Pre-warm MongoDB test binary
-        run: node -e "const { MongoMemoryServer } = require('mongodb-memory-server'); MongoMemoryServer.create().then(s => s.stop());"
-
-      - name: Run tests
-        env:
-          NODE_ENV: test
-          STORAGE_PROVIDER: local
-          JWT_DASHBOARD_SECRET: ci_test_dashboard_secret_minimum_32_characters
-          JWT_STORAGE_SECRET: ci_test_storage_secret_minimum_32_characters
-          COOKIE_SECRET: ci_test_cookie_secret_minimum_32_characters
-          FRONTEND_URL: http://localhost:5173
-          API_BASE_URL: http://localhost:4000/v1
-        run: npm test
-
-      - name: Build TypeScript
-        run: npm run build
+  pr-checks:
+    name: PR Checks
+    uses: OpenOrbitNova/shared-workflows/.github/workflows/reusable-pr-checks.yml@master
+    with:
+      enable_mongodb_cache: true
+      test_env_json: '{"NODE_ENV":"test","STORAGE_PROVIDER":"local","JWT_DASHBOARD_SECRET":"ci_test_dashboard_secret_minimum_32_characters","JWT_STORAGE_SECRET":"ci_test_storage_secret_minimum_32_characters","COOKIE_SECRET":"ci_test_cookie_secret_minimum_32_characters","FRONTEND_URL":"http://localhost:5173","API_BASE_URL":"http://localhost:4000/v1"}'
